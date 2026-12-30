@@ -29,7 +29,12 @@ async function workspace(t) {
   for (const name of ['bin', 'template', 'module-template']) copy(`${cliDir}/${name}`);
   symlinkSync(path.resolve('node_modules'), file('node_modules'), 'dir');
 
+  const cliManifest = json(`${cliDir}/package.json`);
+  cliManifest.version = '1.0.0';
+  writeFileSync(file(`${cliDir}/package.json`), JSON.stringify(cliManifest));
+
   const archives = new Map();
+  let unavailableOnce;
   const server = createServer((req, res) => {
     const url = decodeURIComponent(req.url);
     if (req.method === 'GET' && url === `/${cli}`) {
@@ -40,7 +45,12 @@ async function workspace(t) {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ name: cli, 'dist-tags': { latest: [...archives.keys()].at(-1) }, versions }));
     } else if (req.method === 'GET' && archives.has(url.slice(1, -4)) && url.endsWith('.tgz')) {
-      res.end(archives.get(url.slice(1, -4)));
+      if (url === unavailableOnce) {
+        unavailableOnce = undefined;
+        res.writeHead(404).end();
+      } else {
+        res.end(archives.get(url.slice(1, -4)));
+      }
     } else {
       res.writeHead(404).end();
     }
@@ -53,15 +63,16 @@ async function workspace(t) {
   const env = { ...process.env, NPM_CONFIG_USERCONFIG: npmrc, npm_config_userconfig: npmrc, npm_config_cache: path.join(tmp, 'cache') };
   const run = (command, args) => exec(command, args, { cwd, env });
   const cliVersion = () => json(`${cliDir}/package.json`).version;
-  async function recordArchive() {
+  async function recordArchive({ delayVisibility = false } = {}) {
     const tarball = path.join(tmp, 'fixture.tgz');
     await exec('pnpm', ['pack', '--out', tarball], { cwd: file(cliDir), env });
     archives.set(cliVersion(), readFileSync(tarball));
+    if (delayVisibility) unavailableOnce = `/${cliVersion()}.tgz`;
   }
   await recordArchive();
 
   const git = (...args) => execFileSync('git', args, { cwd });
-  git('init', '-q', '-b', 'master');
+  git('init', '-q', '-b', 'feature');
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Initial fixture');
   return {
@@ -121,8 +132,7 @@ test('a CLI-only release verifies both modes from the newly available archive', 
   await w.version();
   assert.equal(w.cliVersion(), nextPatch(before));
   assert.equal(w.json('packages/core/package.json').version, library);
-  await assert.rejects(w.guard('--published'), /ETARGET|E404/);
-  await w.recordArchive();
+  await w.recordArchive({ delayVisibility: true });
   assert.match((await w.guard('--published')).stdout, /Verified store and module scaffolds from the registry archive/);
 });
 

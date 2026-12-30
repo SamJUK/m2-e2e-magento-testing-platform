@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { dependencyFields, templateDirs } from './scaffold-templates.mjs';
 
 const cli = path.resolve('packages/create-magento-e2e');
@@ -18,6 +19,19 @@ const work = mkdtempSync(path.join(tmpdir(), 'scaffold-gate-'));
 
 function npmJson(args) {
   return JSON.parse(execFileSync('npm', [...args, '--json', '--prefer-online'], { cwd: cli, encoding: 'utf8' }));
+}
+
+async function downloadArchive(justPublished) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const [{ filename }] = npmJson(['pack', spec, '--ignore-scripts', '--pack-destination', work]);
+      return path.join(work, filename);
+    } catch (error) {
+      const missing = /"code":\s*"(?:E404|ETARGET)"/.test(error.stdout ?? '');
+      if (!justPublished || !missing || attempt === 4) throw error;
+      await delay(2000 * 2 ** attempt);
+    }
+  }
 }
 
 function unpack(dir, tarball) {
@@ -59,7 +73,8 @@ try {
   execFileSync('pnpm', ['pack', '--out', tarball], { cwd: cli });
   const local = unpack(path.join(work, 'local'), tarball);
   let archive = local;
-  let checkRegistry = process.argv.includes('--published');
+  const postPublish = process.argv.includes('--published');
+  let checkRegistry = postPublish;
   if (process.argv.includes('--pre-publish')) {
     const versions = npmJson(['view', name, 'versions']);
     assert.ok(Array.isArray(versions) && versions.length, `Missing npm version list for ${name}`);
@@ -67,8 +82,7 @@ try {
   }
 
   if (checkRegistry) {
-    const [{ filename }] = npmJson(['pack', spec, '--ignore-scripts', '--pack-destination', work]);
-    archive = unpack(path.join(work, 'registry'), path.join(work, filename));
+    archive = unpack(path.join(work, 'registry'), await downloadArchive(postPublish));
     const published = json(path.join(archive, 'package.json'));
     assert.equal(published.version, version);
     assert.deepEqual(published.bin, json(path.join(local, 'package.json')).bin, `${spec} has different CLI commands. Add a CLI patch Changeset.`);
