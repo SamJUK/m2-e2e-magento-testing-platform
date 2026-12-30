@@ -1,5 +1,11 @@
 # @samjuk/create-magento-e2e
 
+## 0.1.6
+
+### Patch Changes
+
+- 31913c4: Refresh the store and module templates to use the current platform packages and fix module scaffolding.
+
 ## 0.1.5
 
 ### Patch Changes
