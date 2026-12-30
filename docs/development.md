@@ -87,6 +87,12 @@ pnpm version-packages   # apply versions
 pnpm release            # build + publish
 ```
 
+If a release changes a workspace dependency used by either scaffold template,
+`version-packages` includes the CLI in the release and updates the template pins.
+For a manual change to a template, include a CLI Changeset. The release
+workflow checks both scaffold modes and rejects changes to templates already
+published under the same CLI version.
+
 In CI this is `release.yml`. It publishes to npm through **trusted publishing
 (OIDC)**: GitHub Actions proves its identity to npm directly and npm mints a
 short-lived token for that one run, so no publishing credential is stored

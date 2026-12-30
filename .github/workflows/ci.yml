@@ -96,3 +96,6 @@ jobs:
 
       - name: Scaffolder tarball scaffolds correctly
         run: node scripts/check-scaffold-tarball.mjs
+
+      - name: Scaffold release regressions
+        run: node --test tests/scaffold-release.test.mjs

@@ -17,6 +17,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { dependencyFields, templateDirs } from './scaffold-templates.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packagesDir = path.join(root, 'packages');
@@ -30,7 +31,7 @@ for (const dir of fs.readdirSync(packagesDir)) {
 }
 
 // Both scaffolder templates: the store suite, and the module package skeleton.
-const templates = ['template', 'module-template'].map((dir) => {
+const templates = templateDirs.map((dir) => {
   const file = path.join(packagesDir, 'create-magento-e2e', dir, 'package.json');
   return { file, template: JSON.parse(fs.readFileSync(file, 'utf-8')) };
 });
@@ -38,7 +39,7 @@ const fix = process.argv.includes('--fix');
 
 const problems = [];
 for (const { file, template } of templates) {
-  for (const field of ['dependencies', 'devDependencies', 'peerDependencies']) {
+  for (const field of dependencyFields) {
     for (const [name, range] of Object.entries(template[field] ?? {})) {
       if (!current.has(name)) {
         // A @samjuk dependency the workspace no longer publishes would install

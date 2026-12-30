@@ -3,80 +3,82 @@
  * Copyright (c) 2026 Sam James. Licensed under the Open Software License version 3.0.
  * SPDX-License-Identifier: OSL-3.0
  */
-
-/**
- * The scaffolder is only correct as a TARBALL. A checkout of this repo is not
- * what anybody runs: `npx` fetches what npm packed, and npm does not pack
- * everything the directory holds.
- *
- * This exists because of one such difference. npm refuses to include a file
- * called `.gitignore` in a tarball, so a template shipping one scaffolds it
- * from a checkout and silently omits it from the registry. The scaffolded
- * `.env` holds the store's admin credentials, and the scaffolded README tells
- * you to negate any `/dev/*` rule that would cover the directory, so that
- * omission left credentials committable on a real store.
- *
- * Packs the scaffolder, scaffolds out of the tarball into a temporary
- * directory, and asserts the result. Anything the template is expected to
- * produce belongs in EXPECTED below.
- */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { dependencyFields, templateDirs } from './scaffold-templates.mjs';
 
-const PKG = 'packages/create-magento-e2e';
-
-/** Files the scaffolded project must contain, whatever npm did to the tarball. */
-const EXPECTED = ['.gitignore', '.env', '.env.example', 'package.json', 'playwright.config.ts'];
-
-/** Patterns the scaffolded .gitignore must cover. `.env` is the load-bearing one. */
-const MUST_IGNORE = ['.env', 'node_modules/', 'test-results/'];
-
+const cli = path.resolve('packages/create-magento-e2e');
+const json = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const { name, version } = json(path.join(cli, 'package.json'));
+const spec = `${name}@${version}`;
 const work = mkdtempSync(path.join(tmpdir(), 'scaffold-gate-'));
-try {
-  const packed = execFileSync('npm', ['pack', '--pack-destination', work, '--silent'], {
-    cwd: PKG,
-    encoding: 'utf8',
-  }).trim().split('\n').pop();
 
-  execFileSync('tar', ['xzf', path.join(work, packed)], { cwd: work });
+function npmJson(args) {
+  return JSON.parse(execFileSync('npm', [...args, '--json', '--prefer-online'], { cwd: cli, encoding: 'utf8' }));
+}
 
+function unpack(dir, tarball) {
+  mkdirSync(dir);
+  execFileSync('tar', ['xzf', tarball, '-C', dir]);
+  return path.join(dir, 'package');
+}
+
+function scaffold(archive) {
+  const manifest = json(path.join(archive, 'package.json'));
+  const bin = path.join(archive, manifest.bin['create-magento-e2e']);
   const store = path.join(work, 'store');
-  execFileSync('mkdir', ['-p', path.join(store, 'bin')]);
-  execFileSync('touch', [path.join(store, 'bin', 'magento')]);
-  execFileSync('node', [path.join(work, 'package', 'bin', 'create.js')], {
-    cwd: store,
-    stdio: 'ignore',
-  });
+  mkdirSync(path.join(store, 'bin'), { recursive: true });
+  writeFileSync(path.join(store, 'bin/magento'), '');
+  execFileSync(process.execPath, [bin], { cwd: store });
+  const suite = path.join(store, 'dev/tests/e2e');
+  for (const file of ['.env', '.env.example', 'playwright.config.ts']) {
+    assert.ok(existsSync(path.join(suite, file)), `Missing store scaffold file ${file}`);
+  }
+  const ignore = readFileSync(path.join(suite, '.gitignore'), 'utf8').split('\n').map((line) => line.trim());
+  for (const pattern of ['.env', 'node_modules/', 'test-results/']) assert.ok(ignore.includes(pattern), pattern);
+  assert.deepEqual(json(path.join(suite, 'package.json')), json(path.join(cli, 'template/package.json')));
 
-  const out = path.join(store, 'dev', 'tests', 'e2e');
-  const errors = [];
+  const module = path.join(work, 'module');
+  execFileSync(process.execPath, [bin, '--module', 'sample-widget', module, '--scope', 'acme']);
+  for (const file of ['.gitignore', 'src/tests/example.spec.ts']) {
+    assert.ok(existsSync(path.join(module, file)), `Missing module scaffold file ${file}`);
+  }
+  const generated = json(path.join(module, 'package.json'));
+  assert.equal(generated.name, '@acme/e2e-m2-module-sample-widget');
+  const expected = json(path.join(cli, 'module-template/package.json'));
+  for (const field of dependencyFields) {
+    assert.deepEqual(generated[field], expected[field]);
+  }
+}
 
-  for (const file of EXPECTED) {
-    if (!existsSync(path.join(out, file))) {
-      errors.push(`the scaffolder's tarball does not produce ${file}`);
+try {
+  const tarball = path.join(work, 'local.tgz');
+  execFileSync('pnpm', ['pack', '--out', tarball], { cwd: cli });
+  const local = unpack(path.join(work, 'local'), tarball);
+  let archive = local;
+  let checkRegistry = process.argv.includes('--published');
+  if (process.argv.includes('--pre-publish')) {
+    const versions = npmJson(['view', name, 'versions']);
+    assert.ok(Array.isArray(versions) && versions.length, `Missing npm version list for ${name}`);
+    checkRegistry = versions.includes(version);
+  }
+
+  if (checkRegistry) {
+    const [{ filename }] = npmJson(['pack', spec, '--ignore-scripts', '--pack-destination', work]);
+    archive = unpack(path.join(work, 'registry'), path.join(work, filename));
+    const published = json(path.join(archive, 'package.json'));
+    assert.equal(published.version, version);
+    assert.deepEqual(published.bin, json(path.join(local, 'package.json')).bin, `${spec} has different CLI commands. Add a CLI patch Changeset.`);
+    for (const dir of ['bin', ...templateDirs]) {
+      const { status } = spawnSync('diff', ['-qr', path.join(local, dir), path.join(archive, dir)], { stdio: 'inherit' });
+      assert.equal(status, 0, `${spec} already exists with different ${dir} contents. Add a CLI patch Changeset.`);
     }
   }
-
-  if (existsSync(path.join(out, '.gitignore'))) {
-    const ignored = readFileSync(path.join(out, '.gitignore'), 'utf8');
-    for (const pattern of MUST_IGNORE) {
-      if (!ignored.split('\n').some((line) => line.trim() === pattern)) {
-        errors.push(`the scaffolded .gitignore does not cover ${pattern}`);
-      }
-    }
-  }
-
-  if (errors.length) {
-    for (const e of errors) console.error(`::error::${e}`);
-    process.exit(1);
-  }
-
-  console.log(
-    `Scaffolder tarball produces ${EXPECTED.length} expected files, ` +
-      `and ignores ${MUST_IGNORE.join(', ')}.`,
-  );
+  scaffold(archive);
+  console.log(`Verified store and module scaffolds from the ${checkRegistry ? 'registry' : 'local'} archive of ${spec}.`);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
