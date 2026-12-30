@@ -26,6 +26,13 @@ const flag = (name) => {
 };
 const positional = argv.filter((a, i) => !a.startsWith('--') && !argv[i - 1]?.startsWith('--'));
 
+// npm REFUSES to put a file called `.gitignore` in a tarball. It is on the
+// always-excluded list, so a template shipping one works from a checkout and
+// silently ships without it from the registry - which is the whole reason the
+// scaffolded .env was committable. The templates hold it as `gitignore` and it
+// is renamed on the way out.
+const DOTFILES = { gitignore: '.gitignore' };
+
 const moduleName = flag('module');
 if (moduleName !== undefined) {
   scaffoldModule(moduleName, positional[0], flag('scope') || 'samjuk');
@@ -34,13 +41,6 @@ if (moduleName !== undefined) {
 
 const TEMPLATE = path.join(__dirname, '..', 'template');
 const target = path.resolve(positional[0] || 'dev/tests/e2e');
-
-// npm REFUSES to put a file called `.gitignore` in a tarball. It is on the
-// always-excluded list, so a template shipping one works from a checkout and
-// silently ships without it from the registry - which is the whole reason the
-// scaffolded .env was committable. The templates hold it as `gitignore` and it
-// is renamed on the way out.
-const DOTFILES = { gitignore: '.gitignore' };
 
 function copyDir(from, to) {
   fs.mkdirSync(to, { recursive: true });

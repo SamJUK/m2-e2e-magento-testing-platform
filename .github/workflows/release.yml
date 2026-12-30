@@ -39,6 +39,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
 
+      - name: Exercise scaffold release paths
+        run: node --test tests/scaffold-release.test.mjs
+
       # Opens a "Version Packages" PR when changesets are pending, and
       # publishes once that PR is merged. Core, the themes and the module
       # packages are linked, so a major drags the whole set with it.
@@ -47,8 +50,13 @@ jobs:
       # support yet (pnpm/pnpm#9812), while changesets delegates to `npm
       # publish` and inherits it.
       - uses: changesets/action@v1
+        id: changesets
         with:
           version: pnpm version-packages
-          publish: pnpm changeset publish
+          publish: pnpm publish-packages
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the published store and module scaffolds
+        if: steps.changesets.outputs.hasChangesets == 'false'
+        run: node scripts/check-scaffold-tarball.mjs --published
